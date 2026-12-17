@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Optimización: compara las dos cargas SIN límite y CON la CPU de Jupyter limitada (docker update --cpus).
-# Uso, desde la carpeta del proyecto:  bash prueba_optimizacion.sh
+# Optimización: compara las dos cargas SIN límite y CON la CPU de un contenedor limitada (docker update --cpus).
+# Uso, desde la carpeta del proyecto:
+#   bash prueba_optimizacion.sh                          (limita jupyter a 2 CPU)
+#   OBJETIVO=postgres LIMITE=4 bash prueba_optimizacion.sh (limita postgres a 4 CPU)
 cd "$(dirname "$0")" || exit 1
-FASE=${FASE:-240}; RECUPERA=${RECUPERA:-60}; LIMITE=${LIMITE:-2}; ASENTAR=${ASENTAR:-60}
+FASE=${FASE:-240}; RECUPERA=${RECUPERA:-60}; LIMITE=${LIMITE:-2}; OBJETIVO=${OBJETIVO:-jupyter}; ASENTAR=${ASENTAR:-60}
 API=http://localhost:3000/api
-DIR=evidencias/optimizacion; mkdir -p "$DIR"
+DIR=evidencias/optimizacion_$OBJETIVO; mkdir -p "$DIR"
 PIDS=(); TERMINADO=0
 
 decir() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$DIR/bitacora.txt"; }
@@ -14,7 +16,8 @@ limpiar() {
   [ "$TERMINADO" = 1 ] && return; TERMINADO=1
   mecanismo fila detener; mecanismo reportes detener
   [ ${#PIDS[@]} -gt 0 ] && kill "${PIDS[@]}" 2>/dev/null
-  # Recrear Jupyter detiene el entrenamiento y quita el límite de CPU
+  # Quitar el límite (0 = sin límite) y recrear Jupyter para detener el entrenamiento
+  docker update --cpus 0 "$OBJETIVO" >/dev/null 2>&1
   docker compose up -d --force-recreate jupyter >/dev/null 2>&1
 }
 trap 'limpiar; exit 130' INT TERM
@@ -65,17 +68,18 @@ docker exec -w /notebooks jupyter jupyter nbconvert --to notebook --execute medi
 PIDS+=($!)
 A=$(date +%s); esperar "$FASE" "Sin límite"; B=$(date +%s); foto 1_sin_limite
 
-decir "Aplicando: docker update --cpus $LIMITE jupyter"
-docker update --cpus "$LIMITE" jupyter >/dev/null
-C=$(date +%s); esperar "$FASE" "Jupyter con $LIMITE CPU"; D=$(date +%s); foto 2_con_limite
+decir "Aplicando: docker update --cpus $LIMITE $OBJETIVO"
+docker update --cpus "$LIMITE" "$OBJETIVO" >/dev/null || { decir "No se pudo aplicar el límite"; limpiar; exit 1; }
+C=$(date +%s); esperar "$FASE" "$OBJETIVO con $LIMITE CPU"; D=$(date +%s); foto 2_con_limite
 
 curl -s "$API/csv" > "$DIR/metricas_app.csv"
 cp notebooks/batches.csv "$DIR/batches.csv" 2>/dev/null
 decir "Deteniendo todo y quitando el límite"
 limpiar
 esperar "$RECUPERA" "Recuperación"
+rm -f notebooks/medicion.ipynb notebooks/medicion_salida.ipynb notebooks/batches.csv
 
-python3 - "$DIR" "$A" "$B" "$C" "$D" "$ASENTAR" "$LIMITE" <<'PY' | tee "$DIR/resumen.txt"
+python3 - "$DIR" "$A" "$B" "$C" "$D" "$ASENTAR" "$OBJETIVO $LIMITE" <<'PY' | tee "$DIR/resumen.txt"
 import sys, csv, datetime as dt
 d = sys.argv[1]; a, b, c, e, s = map(int, sys.argv[2:7]); lim = sys.argv[7]
 def leer(f):
@@ -96,9 +100,9 @@ def fase(ini, fin):
         prom([float(r['cpu']) for r in R], 0),
     ]
 x, y = fase(a, b), fase(c, e)
-print(f"{'Medida':36}{'Sin límite':>12}{f'Jupyter {lim} CPU':>16}")
+print(f"{'Medida':36}{'Sin límite':>12}{lim + ' CPU':>18}")
 for nombre, u, v in zip(['Entrenamiento (segundos por batch)', 'Fila virtual (peticiones/s)',
                          'Fila virtual (ms por petición)', 'Reportes (ms por consulta)', 'CPU total (%)'], x, y):
-    print(f'{nombre:36}{u:>12}{v:>16}')
+    print(f'{nombre:36}{u:>12}{v:>18}')
 PY
 decir "Listo. Archivos en $DIR/"
