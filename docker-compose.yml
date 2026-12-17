@@ -22,5 +22,14 @@ services:
     ports: ["8888:8888"]
     volumes: ["./notebooks:/notebooks"]
 
+  web:
+    build: ./app-boletas
+    container_name: web
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+    ports: ["3000:3000"]
+    depends_on: [postgres]
+
 volumes:
   pgdata:
